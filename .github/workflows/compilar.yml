@@ -1,0 +1,95 @@
+# Crea y prueba Guardaclip en Windows y Linux.
+# Al subir una etiqueta como v1.0.0, además la publica en Releases.
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compilar:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: .venv-win\Scripts\python
+            archivo: Guardaclip-Windows.zip
+          - os: ubuntu-24.04
+            python: .venv/bin/python
+            archivo: Guardaclip-Linux.tar.gz
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Comprobar que la etiqueta coincide con la versión
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: python -c "import os; from videodescarga.version import VERSION as v; t = os.environ['GITHUB_REF_NAME']; assert t == 'v' + v, f'La etiqueta es {t} pero version.py dice {v}'"
+
+      - name: Crear en Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: crear_exe_windows.bat < nul
+
+      - name: Crear en Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt pyinstaller
+          .venv/bin/python build.py
+          echo "QT_QPA_PLATFORM=offscreen" >> "$GITHUB_ENV"
+
+      - name: Pruebas del código
+        run: ${{ matrix.python }} -m unittest discover -s tests -v
+
+      - name: Comprimir
+        run: ${{ matrix.python }} empaquetar.py
+
+      - name: Probar la app y la actualización
+        run: ${{ matrix.python }} tests/probar_portable.py
+
+      # YouTube suele bloquear a los servidores de GitHub: si falla, solo avisa.
+      - name: Probar una descarga de YouTube
+        continue-on-error: true
+        run: ${{ matrix.python }} tests/probar_portable.py "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.archivo }}
+          path: dist/${{ matrix.archivo }}
+          if-no-files-found: error
+          retention-days: 14
+
+  publicar:
+    needs: compilar
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: archivos
+          merge-multiple: true
+      - name: Publicar en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" archivos/Guardaclip-Windows.zip archivos/Guardaclip-Linux.tar.gz \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Guardaclip ${GITHUB_REF_NAME#v}" --generate-notes

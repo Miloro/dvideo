@@ -1,0 +1,41 @@
+# Guardaclip
+
+Descarga videos o solo el audio de YouTube, Facebook, Instagram y X. Usa [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+
+## Descargar
+En [Releases](https://github.com/Miloro/dvideo/releases/latest): descomprime el archivo de tu sistema y abre `Guardaclip`. No necesita Python.
+
+## Linux
+- Abrir: `./instalar_y_abrir.sh`
+- Crear versión portable: `.venv/bin/pip install pyinstaller && .venv/bin/python build.py`, queda en `dist/Guardaclip/`
+
+## Windows
+1. Instala Python 3.11 o superior desde python.org.
+2. Copia esta carpeta y ejecuta `crear_exe_windows.bat`.
+3. Copia la carpeta completa `dist\Guardaclip` a donde quieras; esa ya no necesita Python.
+
+El `.exe` hay que crearlo en Windows: PyInstaller no compila para otro sistema.
+
+## Publicar una versión
+1. Cambia `VERSION` en `videodescarga/version.py`, por ejemplo a `1.1.0`, y súbelo a `main`.
+2. Crea y sube la etiqueta con ese mismo número: `git tag v1.1.0` y `git push origin v1.1.0`.
+
+GitHub crea la app para Windows y Linux, la prueba y, si todo sale bien, la publica en Releases (ver `.github/workflows/compilar.yml`). No hace falta tener Windows.
+
+## Actualizaciones
+Al abrirse, la app consulta la última versión en Releases y, si hay una más nueva, ofrece instalarla. La versión portable se actualiza y se reabre sola; si se ejecuta desde el código, lleva a la página de descarga.
+
+## Contenido que pide iniciar sesión
+Entra al sitio en tu navegador y elígelo en Ajustes, «Usar sesión de». En Windows, Firefox suele ser el más fiable.
+
+## Si un sitio deja de funcionar
+Los sitios cambian seguido y yt-dlp se actualiza para seguirlos:
+
+    .venv/bin/pip install -U -r requirements.txt
+
+Si usas la versión portable, hay que publicar una versión nueva o volver a crearla.
+
+## Pruebas
+    .venv/bin/python -m unittest discover -s tests
+
+Para probar la versión portable ya creada: `.venv/bin/python tests/probar_portable.py`
