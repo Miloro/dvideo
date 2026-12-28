@@ -791,7 +791,7 @@ def main():
     window._on_theme()
     app.styleHints().colorSchemeChanged.connect(lambda: window._on_theme())
     window.show()
-    updater.clean_leftovers()
+    threading.Thread(target=updater.clean_leftovers, daemon=True).start()  # son cientos de MB
     window.check_updates()
     code = app.exec()
     sys.stdout and sys.stdout.flush()

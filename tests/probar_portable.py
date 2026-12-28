@@ -35,7 +35,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 def download(url, folder):
     # Sin el PATH habitual: así se nota si faltara incluir ffmpeg o deno.
     env = dict(os.environ)
-    env["PATH"] = os.path.join(env["SystemRoot"], "System32") if WINDOWS else "/nada"
+    env["PATH"] = os.path.join(os.environ["SystemRoot"], "System32") if WINDOWS else "/nada"
     code = subprocess.run([EXE, "--autoprueba", url, folder], env=env, timeout=120).returncode
     report = Path(folder) / "autoprueba.txt"
     print(report.read_text(encoding="utf-8") if report.exists() else "sin informe")
@@ -71,7 +71,10 @@ def check_update():
         print(log)
         reopened = re.search(r"REABIERTA (\d+)", log)
         assert reopened, "la app no se volvió a abrir"
-        time.sleep(6)
+        end = time.time() + 60  # la app reabierta borra la versión anterior, y puede tardar
+        while time.time() < end and (list(app.glob(updater.STAGE_PREFIX + "*"))):
+            time.sleep(1)
+        time.sleep(5)
         os.kill(int(reopened[1]), signal.SIGTERM)  # falla si la app ya no estaba abierta
         time.sleep(2)
         assert "ACTUALIZADA" in log and not old_mark.exists(), "no se reemplazó la app"
@@ -115,4 +118,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        if os.environ.get("GITHUB_ACTIONS"):
+            # Deja el motivo a la vista en el resumen de la ejecución.
+            text = f"{type(exc).__name__}: {exc}".replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+            print(f"::error title=Prueba de la app::{text[:1500]}", flush=True)
+        raise

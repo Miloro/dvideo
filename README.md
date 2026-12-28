@@ -18,9 +18,10 @@ El `.exe` hay que crearlo en Windows: PyInstaller no compila para otro sistema.
 
 ## Publicar una versión
 1. Cambia `VERSION` en `videodescarga/version.py`, por ejemplo a `1.1.0`, y súbelo a `main`.
-2. Crea y sube la etiqueta con ese mismo número: `git tag v1.1.0` y `git push origin v1.1.0`.
+2. Espera a que la ejecución de Actions quede en verde.
+3. En Releases, «Draft a new release»: crea la etiqueta `v1.1.0` sobre `main`, escribe las novedades, marca «Pre-release» y publica, sin adjuntar archivos. También sirve subir la etiqueta con git.
 
-GitHub crea la app para Windows y Linux, la prueba y, si todo sale bien, la publica en Releases (ver `.github/workflows/compilar.yml`). No hace falta tener Windows.
+GitHub crea la app para Windows y Linux, la prueba y, si todo sale bien, adjunta los archivos y la marca como última versión (ver `.github/workflows/compilar.yml`). No hace falta tener Windows.
 
 ## Actualizaciones
 Al abrirse, la app consulta la última versión en Releases y, si hay una más nueva, ofrece instalarla. La versión portable se actualiza y se reabre sola; si se ejecuta desde el código, lleva a la página de descarga.
