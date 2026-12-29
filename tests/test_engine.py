@@ -1,5 +1,6 @@
 import functools
 import http.server
+import os
 import re
 import shutil
 import subprocess
@@ -43,6 +44,10 @@ class ListTest(unittest.TestCase):
     """Descarga de un servidor local una lista cuyo segundo video no existe."""
 
     def setUp(self):
+        # Sin el ffmpeg del sistema: la app tiene que arreglarse con el suyo.
+        no_path = mock.patch.dict(os.environ, {"PATH": ""})
+        no_path.start()
+        self.addCleanup(no_path.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.dir = Path(temp.name)

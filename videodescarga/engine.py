@@ -12,6 +12,7 @@ from pathlib import Path
 import certifi
 import yt_dlp
 from yt_dlp.downloader import external
+from yt_dlp.postprocessor import FFmpegPostProcessor
 from yt_dlp.utils import DownloadCancelled
 
 BROWSERS = ["firefox", "chrome", "chromium", "brave", "edge", "opera", "vivaldi"]
@@ -329,6 +330,9 @@ def download(url, dest, resolution=None, audio=None, browser=None, section=None,
                 if pp["key"] == "FFmpegMetadata":
                     pp["add_chapters"] = False  # sus tiempos son los del video entero
             _section.tick = section_tick
+        # yt-dlp comprueba si hay ffmpeg sin mirar `ffmpeg_location`: sin esto, los
+        # fragmentos fallan en los equipos que no lo tienen instalado.
+        FFmpegPostProcessor._ffmpeg_location.set(opts["ffmpeg_location"])
         opts["logger"] = log
         opts["ignoreerrors"] = True
         opts["match_filter"] = before_each
