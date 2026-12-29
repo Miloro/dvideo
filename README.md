@@ -5,6 +5,9 @@ Descarga videos o solo el audio de YouTube, Facebook, Instagram y X. Usa [yt-dlp
 ## Descargar
 En [Releases](https://github.com/Miloro/dvideo/releases/latest): descomprime el archivo de tu sistema y abre `Guardaclip`. No necesita Python.
 
+## Descargar solo un fragmento
+Después de buscar el video, arrastra las puntas de la línea de tiempo o escribe el inicio y el fin (por ejemplo `1:23`). No aparece en listas ni en directos.
+
 ## Linux
 - Abrir: `./instalar_y_abrir.sh`
 - Crear versión portable: `.venv/bin/pip install pyinstaller && .venv/bin/python build.py`, queda en `dist/Guardaclip/`

@@ -1,12 +1,17 @@
 """Motor de descargas: envuelve yt-dlp y no depende de la interfaz."""
+import functools
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import certifi
 import yt_dlp
+from yt_dlp.downloader import external
 from yt_dlp.utils import DownloadCancelled
 
 BROWSERS = ["firefox", "chrome", "chromium", "brave", "edge", "opera", "vivaldi"]
@@ -64,8 +69,45 @@ def _ffmpeg_path():
     system = shutil.which("ffmpeg")
     if system and shutil.which("ffprobe"):
         return system
+    return _bundled_ffmpeg()
+
+
+def _bundled_ffmpeg():
     import imageio_ffmpeg
     return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+@functools.cache
+def _supports_request_size(ffmpeg):
+    result = subprocess.run([ffmpeg, "-hide_banner", "-h", "protocol=http"], capture_output=True,
+                            text=True, errors="replace", stdin=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return "-request_size" in result.stdout
+
+
+_section = threading.local()  # .tick: función que informa el avance o cancela
+
+
+class _SectionPopen(external.Popen):
+    """yt-dlp espera a ffmpeg sin avisar nada: así se puede ver el avance y cancelar."""
+    _stopped = False
+
+    def wait(self, timeout=None):
+        tick = getattr(_section, "tick", None)
+        if timeout is not None or not tick or self._stopped:
+            return super().wait(timeout)
+        while True:
+            try:
+                return super().wait(0.3)
+            except subprocess.TimeoutExpired:
+                try:
+                    tick()
+                except BaseException:
+                    self._stopped = True
+                    raise
+
+
+external.Popen = _SectionPopen
 
 
 def _deno_path():
@@ -182,9 +224,44 @@ def download_options(dest, resolution=None, audio=None):
     return opts
 
 
-def download(url, dest, resolution=None, audio=None, browser=None,
+def section_options(section, audio, progress_file):
+    """Opciones para bajar solo `section`, un par (inicio, fin) en segundos."""
+    start, end = section
+    # Se usa siempre el ffmpeg incluido: es reciente y trae el codificador H.264.
+    ffmpeg = _bundled_ffmpeg()
+
+    def ranges(info, ydl):
+        for f in info.get("formats") or []:
+            if f.get("protocol") not in ("http", "https"):
+                continue
+            args = []
+            if f["protocol"] == "https" and sys.platform.startswith("linux"):
+                args += ["-ca_file", certifi.where()]
+            # YouTube frena las conexiones largas: hay que pedir de a partes.
+            chunk = (f.get("downloader_options") or {}).get("http_chunk_size")
+            if chunk and _supports_request_size(ffmpeg):
+                args += ["-request_size", str(chunk)]
+            f["downloader_options"] = (f.get("downloader_options") or {}) | {"ffmpeg_args": args}
+        return [{"start_time": start, "end_time": end}]
+
+    output = ["-progress", str(progress_file)]
+    if not audio:
+        # Sin recodificar, el corte caería en el fotograma clave anterior.
+        output += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                   "-c:a", "aac", "-b:a", "192k"]
+    return {
+        "ffmpeg_location": ffmpeg,
+        "download_ranges": ranges,
+        "force_keyframes_at_cuts": not audio,
+        "external_downloader_args": {"ffmpeg_o": output},
+    }
+
+
+def download(url, dest, resolution=None, audio=None, browser=None, section=None,
              on_progress=lambda pct, text: None, is_cancelled=lambda: False):
     """Descarga y devuelve un DownloadResult.
+
+    `section` es un par (inicio, fin) en segundos para bajar solo ese fragmento.
 
     En una lista, un video que falla no detiene a los demás. Si no se pudo
     descargar ninguno, lanza una excepción con el primer error.
@@ -229,11 +306,29 @@ def download(url, dest, resolution=None, audio=None, browser=None,
         if d["status"] == "started" and d["postprocessor"] != "MoveFiles":
             on_progress(-1, "Procesando…")
 
+    def section_tick():
+        check()
+        try:
+            times = re.findall(r"^out_time_us=(\d+)", progress_file.read_text(), re.M)
+        except OSError:
+            times = []
+        done = int(times[-1]) / 1e6 if times else 0
+        pct = min(100, int(done * 100 / (section[1] - section[0])))
+        on_progress(pct if done else -1, "Descargando fragmento")
+
     # Los parciales van a una carpeta propia, que se borra pase lo que pase.
     temp = tempfile.mkdtemp(prefix=".guardaclip-", dir=dest)
+    progress_file = Path(temp) / "avance.txt"
     try:
         opts = base_options(browser) | download_options(dest, resolution, audio)
         opts["paths"]["temp"] = temp
+        if section:
+            opts |= section_options(section, audio, progress_file)
+            opts["outtmpl"] = opts["outtmpl"].replace("[%(id)s]", f"[%(id)s] {section_name(section)}")
+            for pp in opts["postprocessors"]:
+                if pp["key"] == "FFmpegMetadata":
+                    pp["add_chapters"] = False  # sus tiempos son los del video entero
+            _section.tick = section_tick
         opts["logger"] = log
         opts["ignoreerrors"] = True
         opts["match_filter"] = before_each
@@ -246,6 +341,7 @@ def download(url, dest, resolution=None, audio=None, browser=None,
     except DownloadCancelled:
         raise Cancelled() from None
     finally:
+        _section.tick = None
         shutil.rmtree(temp, ignore_errors=True)
     files = [f for f in files if Path(f).exists()]
     if not files:
@@ -257,6 +353,21 @@ def format_duration(seconds):
     m, s = divmod(int(seconds), 60)
     h, m = divmod(m, 60)
     return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
+
+
+def parse_time(text):
+    """Segundos de un texto como «83», «1:23» o «1:02:03»; None si no se entiende."""
+    if not re.fullmatch(r"\s*\d{1,6}(:\d{1,2}){0,2}\s*", text, re.ASCII):
+        return None
+    seconds = 0
+    for part in text.split(":"):
+        seconds = seconds * 60 + int(part)
+    return seconds
+
+
+def section_name(section):
+    """Texto del fragmento para el nombre del archivo; en Windows no se admite «:»."""
+    return " a ".join(format_duration(s).replace(":", ".") for s in section)
 
 
 def friendly_error(exc):

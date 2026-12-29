@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRectF, QSettings, QSize, QStandardPaths, Qt, QThreadPool, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QProgressBar,
@@ -114,6 +114,90 @@ class Thumb(QWidget):
         size = self.image.size().scaled(self.size(), Qt.KeepAspectRatioByExpanding)
         painter.drawPixmap(QRectF((self.width() - size.width()) / 2, (self.height() - size.height()) / 2,
                                   size.width(), size.height()), self.image, QRectF(self.image.rect()))
+
+
+class RangeSlider(QWidget):
+    """Línea de tiempo con dos manijas para elegir un fragmento, en segundos."""
+    changed = Signal(int, int)
+    MARGIN = 10
+
+    def __init__(self):
+        super().__init__()
+        self.total, self.start, self.end = 1, 0, 1
+        self.handle = 1  # manija activa: 0 inicio, 1 fin
+        self.setFixedHeight(28)
+        self.setMinimumWidth(120)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAccessibleName("Fragmento del video")
+        self.setToolTip("Arrastra las puntas para elegir un fragmento. Con las flechas del teclado se ajusta de a un segundo.")
+
+    def set_total(self, total):
+        self.total = max(1, total)
+        self.handle = 1
+        self.set_range(0, self.total)
+
+    def set_range(self, start, end):
+        """Acomoda los valores para que siempre quede al menos un segundo."""
+        self.start = max(0, min(start, self.total - 1))
+        self.end = max(self.start + 1, min(end, self.total))
+        self.update()
+        self.changed.emit(self.start, self.end)
+
+    def _move(self, value):
+        if self.handle == 0:
+            self.set_range(min(value, self.end - 1), self.end)
+        else:
+            self.set_range(self.start, max(value, self.start + 1))
+
+    def _x(self, value):
+        return self.MARGIN + (self.width() - 2 * self.MARGIN) * value / self.total
+
+    def _value(self, x):
+        return round((x - self.MARGIN) * self.total / max(1, self.width() - 2 * self.MARGIN))
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            return
+        x = event.position().x()
+        to_start, to_end = abs(x - self._x(self.start)), abs(x - self._x(self.end))
+        # Si están encimadas, decide el lado en el que se hizo clic.
+        self.handle = int(x > self._x(self.end)) if to_start == to_end else int(to_end < to_start)
+        self._move(self._value(x))
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.LeftButton:
+            self._move(self._value(event.position().x()))
+
+    def keyPressEvent(self, event):
+        step = {Qt.Key_Left: -1, Qt.Key_Right: 1, Qt.Key_PageDown: -10, Qt.Key_PageUp: 10}.get(event.key())
+        if step:
+            self._move((self.end if self.handle else self.start) + step)
+        elif event.key() in (Qt.Key_Up, Qt.Key_Down):
+            self.handle = 1 - self.handle
+            self.update()
+        else:
+            super().keyPressEvent(event)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.update()
+
+    focusOutEvent = focusInEvent
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        middle, left, right = self.height() / 2, self._x(self.start), self._x(self.end)
+        painter.setBrush(QColor(theme.colors["line"]))
+        painter.drawRoundedRect(QRectF(self.MARGIN, middle - 3, self.width() - 2 * self.MARGIN, 6), 3, 3)
+        painter.setBrush(QColor(theme.colors["accent"]))
+        painter.drawRect(QRectF(left, middle - 3, right - left, 6))
+        for i, x in enumerate((left, right)):
+            active = self.hasFocus() and i == self.handle
+            painter.setPen(QPen(QColor(theme.colors["text" if active else "bg"]), 2))
+            painter.drawEllipse(QRectF(x - 8, middle - 8, 16, 16))
 
 
 class AnalyzeSignals(QObject):
@@ -395,6 +479,7 @@ class MainWindow(QMainWindow):
         preview.addWidget(self.thumb)
         preview.addLayout(text, 1)
         result.addLayout(preview)
+        result.addWidget(self._timeline())
         result.addWidget(QFrame(objectName="line"))
 
         self.video_btn = self._chip("Video")
@@ -437,6 +522,37 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.result)
         layout.addStretch()
         return page
+
+    def _timeline(self):
+        self.timeline = QWidget()
+        self.slider = RangeSlider()
+        self.slider.changed.connect(self._on_section)
+        self.section_label = label(name="muted")
+        self.whole_btn = button("Todo el video", on_click=lambda: self.slider.set_range(0, self.slider.total))
+        self.start_edit, self.end_edit = QLineEdit(), QLineEdit()
+        for edit, name in ((self.start_edit, "Inicio"), (self.end_edit, "Fin")):
+            edit.setFixedWidth(84)
+            edit.setAlignment(Qt.AlignCenter)
+            edit.setAccessibleName(f"{name} del fragmento")
+            edit.setToolTip(f"{name} del fragmento, por ejemplo 1:23")
+            edit.editingFinished.connect(self._on_time_typed)
+        track = QHBoxLayout()
+        track.setSpacing(10)
+        track.addWidget(self.start_edit)
+        track.addWidget(self.slider, 1)
+        track.addWidget(self.end_edit)
+        foot = QHBoxLayout()
+        foot.addWidget(self.section_label, 1)
+        foot.addWidget(self.whole_btn)
+        policy = self.whole_btn.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)  # que no salte lo de abajo al aparecer
+        self.whole_btn.setSizePolicy(policy)
+        layout = QVBoxLayout(self.timeline)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addLayout(track)
+        layout.addLayout(foot)
+        return self.timeline
 
     def _active_page(self):
         page, layout = self._page("En curso")
@@ -666,10 +782,39 @@ class MainWindow(QMainWindow):
         if not info.has_video:
             self.audio_btn.setChecked(True)
         self._fill_qualities()
+        # Una lista no tiene una sola línea de tiempo, y un directo no tiene duración.
+        duration = int(info.duration or 0) if info.count == 1 else 0
+        self.slider.set_total(duration)
+        self.timeline.setVisible(duration > 1)
         self._show_message("")
         self.search_btn.setEnabled(True)
         self.search_btn.setText("Buscar")
         self.result.show()
+
+    def _section(self):
+        """El fragmento elegido, o None si es el video entero."""
+        s = self.slider
+        if self.timeline.isHidden() or (s.start, s.end) == (0, s.total):
+            return None
+        return s.start, s.end
+
+    def _on_section(self, start, end):
+        self.start_edit.setText(engine.format_duration(start))
+        self.end_edit.setText(engine.format_duration(end))
+        whole = (start, end) == (0, self.slider.total)
+        self.whole_btn.setVisible(not whole)
+        self.section_label.setText("Se descarga todo. Arrastra las puntas para elegir un fragmento." if whole
+                                   else f"Se descarga solo un fragmento de {engine.format_duration(end - start)}.")
+
+    def _on_time_typed(self):
+        s = self.slider
+        start, end = engine.parse_time(self.start_edit.text()), engine.parse_time(self.end_edit.text())
+        start, end = s.start if start is None else start, s.end if end is None else end
+        if self.sender() is self.start_edit:
+            start = min(start, s.end - 1)
+        else:
+            end = max(end, s.start + 1)
+        s.set_range(start, end)
 
     def _on_analyze_failed(self, request_id, text):
         if request_id != self.request_id:
@@ -711,6 +856,10 @@ class MainWindow(QMainWindow):
         kwargs = {"url": self.info.url, "browser": self.browser.currentData(),
                   "audio" if audio else "resolution": chip.value}
         choice = f"Audio {chip.text()}" if audio else f"Video {chip.text() if chip.value else 'en la mejor calidad'}"
+        section = self._section()
+        if section:
+            kwargs["section"] = section
+            choice += " · {} a {}".format(*map(engine.format_duration, section))
         row = DownloadRow(self.info.title, choice, self.folder, kwargs, self.image)
         row.updated.connect(self._refresh_active)
         row.completed.connect(self._on_completed)
@@ -720,6 +869,9 @@ class MainWindow(QMainWindow):
         self.active_list.insertWidget(0, row)
         self.pool.start(row.run)
         self._refresh_active()
+        self.url.clear()  # deja todo listo para el siguiente enlace
+        self._show_message("Descarga agregada. Puedes pegar otro enlace.")
+        self.url.setFocus()
 
     def _retry(self, row):
         row.kwargs["browser"] = self.browser.currentData()  # pudo cambiar en Ajustes

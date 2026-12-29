@@ -7,8 +7,9 @@ from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from videodescarga import engine, theme, ui
@@ -78,6 +79,63 @@ class UiTest(unittest.TestCase):
         row.close_btn.click()
         self.assertEqual(self.win.rows, [])
         self.assertEqual(self.win.history.items, [])
+
+    def test_download_clears_the_url(self):
+        with mock.patch.object(engine, "download", return_value=engine.DownloadResult(["/no/a.mp4"])) as download:
+            self.win.start_download()
+            self.assertEqual(self.win.url.text(), "")
+            self.assertTrue(self.win.result.isHidden())
+            self.win.start_download()  # un segundo clic no repite la descarga
+            self.assertTrue(wait(lambda: self.win.history.items))
+        self.assertEqual(download.call_count, 1)
+        self.assertEqual(download.call_args.kwargs["url"], "https://youtu.be/abc")
+
+    def show_video(self, **info):
+        self.win._on_analyzed(self.win.request_id, engine.MediaInfo(
+            url="https://youtu.be/abc", title="Prueba", **info), b"")
+
+    def test_section(self):
+        self.show_video(duration=600)
+        self.assertIsNone(self.win._section())
+        self.win.start_edit.setText("1:40")
+        self.win.start_edit.editingFinished.emit()
+        self.win.end_edit.setText("200")
+        self.win.end_edit.editingFinished.emit()
+        self.assertEqual(self.win._section(), (100, 200))
+        self.win.end_edit.setText("cualquiera")
+        self.win.end_edit.editingFinished.emit()
+        self.assertEqual(self.win.end_edit.text(), "3:20")
+        self.win.end_edit.setText("5")  # antes del inicio
+        self.win.end_edit.editingFinished.emit()
+        self.assertEqual(self.win._section(), (100, 101))
+        self.win.slider.set_range(100, 200)
+        with mock.patch.object(engine, "download", return_value=engine.DownloadResult(["/no/a.mp4"])) as download:
+            self.win.start_download()
+            self.assertTrue(wait(lambda: self.win.history.items))
+        self.assertEqual(download.call_args.kwargs["section"], (100, 200))
+        self.assertIn("1:40 a 3:20", self.win.history.items[0]["choice"])
+        self.show_video(duration=600)  # el siguiente video empieza entero
+        self.assertIsNone(self.win._section())
+
+    def test_slider_with_mouse(self):
+        self.show_video(duration=600)
+        s = self.win.slider
+        s.resize(620, 28)
+        middle = lambda value: QPoint(round(s._x(value)), 14)
+        QTest.mousePress(s, Qt.LeftButton, pos=middle(0))
+        QTest.mouseMove(s, middle(100))
+        app.processEvents()
+        QTest.mouseRelease(s, Qt.LeftButton, pos=middle(100))
+        QTest.mouseClick(s, Qt.LeftButton, pos=middle(500))
+        self.assertEqual((s.start, s.end), (100, 500))
+        QTest.keyClick(s, Qt.Key_Left)
+        self.assertEqual((s.start, s.end), (100, 499))
+
+    def test_no_timeline(self):
+        for info in ({"duration": None}, {"duration": 600, "count": 3}):
+            self.show_video(**info)
+            self.assertTrue(self.win.timeline.isHidden())
+            self.assertIsNone(self.win._section())
 
     def test_audio_choice(self):
         self.win.audio_btn.click()
